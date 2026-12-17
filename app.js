@@ -200,14 +200,16 @@ function speechBlock(el, w) {
     el.innerHTML = '<div class="muted">Проверка произношения в этом браузере недоступна. Откройте страницу в Safari или Chrome.</div>';
     return;
   }
+  // Две независимые кнопки, у каждой — своя подсказка. Нажимать можно любую, в любом порядке.
   el.innerHTML = `<div class="row">
-      ${a.recognize ? '<button id="say">Сказать и проверить</button>' : ''}
-      ${a.record ? '<button id="rec">Записать себя</button>' : ''}
-    </div><div id="spOut" class="muted">${a.recognize ? 'Компьютер скажет, понял ли он Вас. Отдельные звуки так не оценить — это проверка «поймут ли».' : ''}</div>
+      ${a.recognize ? '<div class="sp-col"><button id="say">Сказать и проверить</button><div class="sp-hint">Скажите слово — телефон ответит, понял ли он Вас</div></div>' : ''}
+      ${a.record ? '<div class="sp-col"><button id="rec">Записать себя</button><div class="sp-hint">Запишите и послушайте себя, сравните с диктором</div></div>' : ''}
+    </div><div id="spOut" class="muted"></div>
     <audio id="mine" controls hidden style="width:100%"></audio>`;
   const out = $('spOut');
   if (a.recognize) $('say').onclick = async () => {
-    const b = $('say'); b.disabled = true; b.textContent = 'Слушаю…';
+    const b = $('say'); b.disabled = true; b.textContent = 'Слушаю — говорите'; b.classList.add('live');
+    out.textContent = 'Скажите «' + w.en + '» сейчас.';
     try {
       const r = await Speech.recognize(w.en);
       const v = { ok: ['v-ok', 'Понял'], close: ['v-close', 'Почти'], no: ['v-no', 'Не понял'] }[r.verdict];
@@ -217,22 +219,22 @@ function speechBlock(el, w) {
       const m = { 'no-speech': 'Ничего не услышал. Нажмите и скажите громче.', 'not-allowed': 'Нет разрешения на микрофон или выключена диктовка (Настройки → Основные → Клавиатура → Диктовка).' }[e.message];
       out.textContent = m || 'Не получилось: ' + e.message;
     }
-    b.disabled = false; b.textContent = 'Сказать и проверить';
+    b.disabled = false; b.textContent = 'Сказать и проверить'; b.classList.remove('live');
   };
   if (a.record) $('rec').onclick = async () => {
     const b = $('rec');
     if (b.dataset.on) { b._r?.stop(); return; }
     try {
       const r = await Speech.record(5000);
-      b._r = r; b.dataset.on = 1; b.textContent = 'Стоп';
+      b._r = r; b.dataset.on = 1; b.textContent = '● Говорите… Стоп'; b.classList.add('live');
       out.textContent = 'Говорите…' + (r.label ? ' (микрофон: ' + r.label + ')' : '');
       const res = await r.done;
-      delete b.dataset.on; b.textContent = 'Записать себя';
+      delete b.dataset.on; b.textContent = 'Записать себя'; b.classList.remove('live');
       const m = $('mine'); if (!m) return;
       m.src = res.url; m.hidden = false; m.play().catch(() => {});
       out.textContent = 'Сравните со звучанием: «Послушать», затем своя запись.';
     } catch (e) {
-      delete b.dataset.on; b.textContent = 'Записать себя';
+      delete b.dataset.on; b.textContent = 'Записать себя'; b.classList.remove('live');
       out.textContent = 'Запись не удалась: ' + (e.name === 'NotAllowedError' ? 'нет разрешения на микрофон.' : e.message);
     }
   };
