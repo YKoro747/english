@@ -129,6 +129,7 @@ function study() {
   el.innerHTML = `<div class="card"><div class="kind"><span>${kind}</span><span>№ ${w.rank}</span></div>
     <div class="en">${esc(w.en)}</div>
     <div class="ru" style="font-size:20px;font-weight:600">${esc(w.ru)}</div>
+    ${w.ex ? `<div class="ex"><div class="ex-en">${esc(w.ex.en)}</div><div class="ex-ru">${esc(w.ex.ru)}</div></div>` : ''}
     ${w.note ? `<div class="note">${esc(w.note)}</div>` : ''}
     <div class="row"><button id="pl">Послушать</button><button id="sl">Медленно</button></div>
     <div class="speech" id="sp"></div>${knownBtn}</div>

@@ -63,3 +63,8 @@ details.marked{margin-top:16px}
 details.marked summary{cursor:pointer;font-weight:600;padding:6px 0}
 details.marked li{display:flex;align-items:center;justify-content:space-between;gap:8px}
 details.marked button.back{min-height:0;padding:4px 10px;font-size:14px;flex:none}
+
+/* Пример к слову на обратной стороне */
+.ex{margin:6px 0 4px;padding:10px 14px;border-left:4px solid var(--brand);background:var(--bg);border-radius:8px}
+.ex-en{font-size:26px;font-weight:700;line-height:1.25}
+.ex-ru{color:var(--mute);font-size:17px}
