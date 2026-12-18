@@ -73,7 +73,9 @@ const SRS = (() => {
       .sort((a, b) => cards[a.id].due - cards[b.id].due);
     if (revDue.length) return { word: pick(revDue), kind: 'review' };
     if (newToday < st.settings.newPerDay) {
-      const w = words.find(w => !cards[w.id]);
+      // Выбрана группа в «Что учить» — новые слова только из неё; повторения приходят все
+      const g = st.settings.group;
+      const w = words.find(w => !cards[w.id] && (!g || w.group === g));
       if (w) return { word: w, kind: 'new' };
     }
     // Ничего не пора: ближайшая карточка на заучивании сегодня

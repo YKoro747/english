@@ -8,10 +8,14 @@ try { offset = +localStorage.getItem(KEY + '-debug-offset') || 0; } catch (e) {}
 const now = () => Date.now() + offset;
 
 let WORDS = [], BY = {}, st, storageOk = true;
+// Группы слов (поле group в words.json, words/groups.py) — в этом порядке в Настройках и Прогрессе
+const GROUP_ORDER = ['Вопросительные слова', 'Местоимения', 'Предлоги', 'Союзы и связки', 'Вспомогательные и модальные глаголы',
+  'Числа и время', 'Разговорные слова', 'Глаголы', 'Существительные', 'Прилагательные', 'Наречия', 'Служебные слова'];
+let GROUPS = [];
 let view = 'study', cur = null, shown = false, lastId = null, undoKnown = null;
 
 const fresh = () => ({ app: 'ngsl-trainer', v: 1, owner: '', created: Date.now(),
-  settings: { newPerDay: 10, quizEvery: 10, quizSize: 5, autoplay: true },
+  settings: { newPerDay: 10, quizEvery: 10, quizSize: 5, autoplay: true, group: '' },
   cards: {}, day: '', newToday: 0, sinceQuiz: 0, recent: [], quiz: null, hist: {}, lastExport: 0, saved: 0 });
 
 function load() {
@@ -44,7 +48,7 @@ function audioReady(id) {
   if (!w) return Promise.resolve(null);
   if (w.pk == null) return Promise.resolve(urls[id] = 'audio/w/' + encodeURIComponent(id) + '.mp4');
   if (urls[id]) return Promise.resolve(urls[id]);
-  packs[w.pk] ||= fetch('audio/pack-' + w.pk + '.bin', { cache: 'no-cache' }).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+  packs[w.pk] ||= fetch('audio/pack-' + w.pk + '.bin' + (w.ph ? '?v=' + w.ph : ''), { cache: 'no-cache' }).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
     .catch(e => { delete packs[w.pk]; throw e; });
   return packs[w.pk].then(buf => urls[id] = URL.createObjectURL(new Blob([buf.slice(w.off, w.off + w.len)], { type: 'audio/mp4' })));
 }
@@ -116,7 +120,8 @@ function header() {
   if (!WORDS.length) return;
   rollDay();
   const c = SRS.counts(WORDS, st, now());
-  $('today').textContent = `Новых сегодня ${c.newToday} из ${st.settings.newPerDay} · пора повторить ${c.due}`;
+  $('today').textContent = `Новых сегодня ${c.newToday} из ${st.settings.newPerDay} · пора повторить ${c.due}` +
+    (st.settings.group ? ` · ${st.settings.group}` : '');
 }
 function warn() {
   const w = $('warn');
@@ -246,6 +251,10 @@ function done(soon) {
   const el = $('study'), c = SRS.counts(WORDS, st, now());
   let txt = 'На сегодня всё. Новые слова и повторения появятся завтра.';
   if (c.left === 0 && !soon) txt = 'Все слова пройдены! Повторения будут появляться по расписанию.';
+  // Выбрана группа, и новых слов в ней не осталось — предложить вернуться к общему порядку
+  const g = st.settings.group, groupEmpty = g && !WORDS.some(w => w.group === g && !st.cards[w.id]);
+  const groupHtml = groupEmpty ? `<p class="hint">В группе «${esc(g)}» новые слова кончились.</p><button class="main" id="allBack">Учить все слова по порядку</button>` : '';
+  if (groupEmpty && c.newToday < st.settings.newPerDay && !soon) txt = 'Новых слов в выбранной группе больше нет.';
   let soonHtml = '';
   if (soon) {
     const m = Math.max(1, Math.ceil((soon.due - now()) / SRS.MIN));
@@ -254,7 +263,8 @@ function done(soon) {
   }
   el.innerHTML = `<div class="card center"><div class="ru">${esc(txt)}</div>
     <p class="hint">Сегодня: новых ${c.newToday} из ${st.settings.newPerDay}, ответов ${st.hist[st.day]?.answered || 0}.</p>
-    ${soonHtml}<button id="more">Ещё 5 новых слов сегодня</button></div>`;
+    ${groupHtml}${soonHtml}<button id="more">Ещё 5 новых слов сегодня</button></div>`;
+  if (groupEmpty) $('allBack').onclick = () => { st.settings.group = ''; save(); header(); render(); };
   if (soon) $('early').onclick = () => { cur = { word: soon.word, kind: 'learn' }; shown = false; study(); };
   $('more').onclick = () => { st.newToday = Math.max(0, st.newToday - 5); save(); render(); };
   if (soon) { clearTimeout(done.t); done.t = setTimeout(() => view === 'study' && !cur && render(), Math.min(60e3, soon.due - now() + 500)); }
@@ -375,6 +385,12 @@ function progress() {
     ${marked.length ? `<details class="marked"><summary>Отмечено как известные: ${marked.length}</summary>
       <p class="muted">Эти слова не показываются и не повторяются. Нажмите «Вернуть», чтобы слово снова пришло как новое.</p>
       <ul class="hard">${marked.map(w => `<li><span><b>${esc(w.en)}</b> — ${esc(w.ru)}</span><button class="back" data-id="${esc(w.id)}">Вернуть</button></li>`).join('')}</ul></details>` : ''}
+    <h2>По группам</h2>
+    <table class="groups"><tr><th>Группа</th><th>Слов</th><th>Выучено</th><th>В работе</th><th>Уже знаю</th></tr>
+      ${GROUPS.map(g => { const ws = WORDS.filter(w => w.group === g), n = s => ws.filter(w => st.cards[w.id]?.s === s).length;
+        return `<tr${g === st.settings.group ? ' class="cur"' : ''}><td>${esc(g)}</td><td>${ws.length}</td><td>${n('review')}</td><td>${n('learn')}</td><td>${n('known')}</td></tr>`; }).join('')}
+    </table>
+    <p class="muted">Выучено — слово на повторении; в работе — на заучивании.</p>
     ${hard.length ? `<h2>Трудные слова</h2><ul class="hard">${hard.map(w => `<li><b>${esc(w.en)}</b> — ${esc(w.ru)}</li>`).join('')}</ul>` : ''}
     <h2>Копия прогресса</h2>
     <p class="muted">Прогресс хранится только в этом браузере. Сохраняйте копию раз в неделю — и чтобы перенести занятия на другое устройство (например, с Mac на iPhone).
@@ -429,6 +445,11 @@ async function settings() {
     <label for="sOwner">Имя (чей прогресс)</label><input id="sOwner" value="${esc(st.owner)}" autocomplete="off">
     <label for="sNew">Новых слов в день</label>
     <select id="sNew">${[5, 10, 15, 20].map(n => `<option ${n === s.newPerDay ? 'selected' : ''}>${n}</option>`).join('')}</select>
+    <label for="sGroup">Что учить</label>
+    <select id="sGroup"><option value="">Все слова по порядку</option>
+      ${GROUPS.map(g => { const left = WORDS.filter(w => w.group === g && !st.cards[w.id]).length;
+        return `<option value="${esc(g)}" ${g === s.group ? 'selected' : ''}>${esc(g)} (новых: ${left})</option>`; }).join('')}</select>
+    <p class="muted" style="margin-top:4px">Влияет только на новые слова; повторения приходят все, как прежде.</p>
     <label for="sQuiz">Проверка — после каждых … карточек</label>
     <select id="sQuiz">${[5, 10, 15, 20].map(n => `<option ${n === s.quizEvery ? 'selected' : ''}>${n}</option>`).join('')}</select>
     <label><input type="checkbox" id="sAuto" ${s.autoplay ? 'checked' : ''} style="width:auto;min-height:0;margin-right:8px">Произносить слово при показе ответа</label>
@@ -443,6 +464,7 @@ async function settings() {
   $('sOwner').onchange = e => { st.owner = e.target.value.trim(); save(); header(); };
   $('sNew').onchange = e => { s.newPerDay = +e.target.value; save(); header(); };
   $('sQuiz').onchange = e => { s.quizEvery = +e.target.value; save(); };
+  $('sGroup').onchange = e => { s.group = e.target.value; if (cur?.kind === 'new') { cur = null; shown = false; } save(); header(); };
   $('sAuto').onchange = e => { s.autoplay = e.target.checked; save(); };
   $('reset').onclick = () => {
     if (!confirm('Сбросить весь прогресс на этом устройстве? Копия сохранится в браузере, но лучше сначала сохранить её файлом (Прогресс → Сохранить файлом).')) return;
@@ -492,6 +514,9 @@ render();
 $('study').innerHTML = '<p class="muted">Загружаю слова…</p>';
 fetch('data/words.json', { cache: 'no-cache' }).then(r => r.json()).then(list => {
   WORDS = list; BY = Object.fromEntries(list.map(w => [w.id, w]));
+  const have = new Set(list.map(w => w.group).filter(Boolean));
+  GROUPS = [...GROUP_ORDER.filter(g => have.has(g)), ...[...have].filter(g => !GROUP_ORDER.includes(g))];
+  if (st.settings.group && !have.has(st.settings.group)) { st.settings.group = ''; save(); }
   for (const id of Object.keys(st.cards)) if (!BY[id]) delete st.cards[id];
   render();
 }).catch(e => { $('study').innerHTML = '<p>Не удалось загрузить список слов: ' + esc(e.message) + '</p>'; });

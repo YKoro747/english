@@ -92,3 +92,10 @@ button.pulse{background:var(--brand);color:var(--brand-ink);border-color:var(--b
 .ans{display:flex;gap:8px;align-items:stretch}
 .ans input{flex:1;min-width:0;font-size:20px}
 .ans button{flex:0 0 auto;min-height:48px;padding:0 16px}
+
+/* Прогресс по группам */
+table.groups{width:100%;border-collapse:collapse;font-size:14px;margin:8px 0}
+table.groups th,table.groups td{padding:6px 4px;border-bottom:1px solid var(--line);text-align:right}
+table.groups th:first-child,table.groups td:first-child{text-align:left}
+table.groups th{font-weight:600;color:var(--mute);font-size:12px}
+table.groups tr.cur td{font-weight:700}

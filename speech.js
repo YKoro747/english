@@ -1,15 +1,13 @@
-// Запись голоса и распознавание речи — отдельная часть тренажёра.
-// Окончательное устройство решим после проверки пробной страницы на iPhone;
-// остальная страница пользуется только Speech.available(), Speech.record(), Speech.recognize(), Speech.mics().
+// Запись своего голоса и сравнение ответа со словом — отдельная часть тренажёра.
+// Остальная страница пользуется Speech.available(), record(), judge(), mics(), stopAll().
 const Speech = (() => {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const md = navigator.mediaDevices;
   const MIC_KEY = 'ngsl-trainer-mic';
   let micId = '';
   // Всё, что держит микрофон: открытые потоки и идущая запись. release() отпускает всё сразу.
   // На iPhone распознавание речи не может взять микрофон, пока его держит запись (ошибка audio-capture).
   const streams = new Set();
-  let recorder = null, recog = null;
+  let recorder = null;
   function release() {
     if (recorder && recorder.state !== 'inactive') { try { recorder.stop(); } catch (e) {} }
     recorder = null;
@@ -18,7 +16,6 @@ const Speech = (() => {
   }
   function stopAll() {
     release();
-    if (recog) { try { recog.abort(); } catch (e) {} recog = null; }
     audioMode('playback');
   }
 
@@ -32,7 +29,6 @@ const Speech = (() => {
 
   const available = () => ({
     record: !!(window.isSecureContext && md?.getUserMedia && window.MediaRecorder),
-    recognize: !!SR,
     standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true
   });
 
@@ -88,42 +84,8 @@ const Speech = (() => {
     return { stop, done };
   }
 
-  // Распознавание: что услышал компьютер и насколько это близко к ожидаемому.
-  // Возвращает {heard:[варианты], verdict:'ok'|'close'|'no', best}
-  function recognize(expected) {
-    return new Promise((resolve, reject) => {
-      if (!SR) return reject(new Error('no-recognition'));
-      release();                          // запись и её поток — отпустить до распознавания
-      if (recog) { try { recog.abort(); } catch (e) {} }
-      audioMode('play-and-record');
-      const r = recog = new SR();             // новый распознаватель на каждое нажатие
-      r.lang = 'en-US'; r.interimResults = false; r.maxAlternatives = 5; r.continuous = false;
-      let got = null;
-      // Всё закончилось: отцепить обработчики и ссылку, чтобы Safari отпустил микрофон, вернуть громкий звук
-      const done = () => {
-        r.onresult = r.onerror = r.onend = null;
-        if (recog === r) recog = null;
-        audioMode('playback');
-      };
-      r.onresult = e => {
-        const res = e.results[0];
-        if (!res || res.isFinal === false) return;
-        const heard = [];
-        for (let i = 0; i < res.length; i++) heard.push(res[i].transcript.trim());
-        got = judge(expected, heard);
-        // Окончательный результат получен — сразу закончить слушать (stop, не abort):
-        // иначе iPhone может держать микрофон (красный значок) и тихий «разговорный» режим.
-        try { r.stop(); } catch (e) {}
-      };
-      // Ошибка без результата — ответить сразу, как в рабочей версии (не ждать конца, он может не прийти)
-      r.onerror = e => { if (!got) { try { r.stop(); } catch (x) {} done(); reject(new Error(e.error || 'error')); } };
-      r.onend = () => {
-        done();
-        got ? resolve(got) : reject(new Error('no-speech'));
-      };
-      try { r.start(); } catch (e) { done(); reject(e); }
-    });
-  }
+  // Распознавание речи через страницу убрано 17.12: в Safari iOS оно срабатывало один раз и держало микрофон.
+  // Проверка слова — через диктовку клавиатуры в поле ответа; здесь осталось только сравнение текста.
 
   // Созвучия: короткие слова распознаватель часто пишет иначе («be» → «bee», «B»).
   // Любой вариант, совпавший со словом или его созвучием, — «Верно». Только сравнение текста, без звука.
@@ -164,18 +126,5 @@ const Speech = (() => {
     return { heard, best, verdict: score >= 0.999 ? 'ok' : score >= 0.6 ? 'close' : 'no' };
   }
 
-  // Понятное сообщение вместо кода ошибки браузера
-  function explain(code) {
-    return {
-      'audio-capture': 'Микрофон сейчас занят: телефон ещё не отпустил его после записи, или он занят звонком или другой вкладкой. Подождите пару секунд и нажмите ещё раз. Не помогло — обновите страницу.',
-      'not-allowed': 'Нет разрешения на микрофон или выключена диктовка: Настройки → Основные → Клавиатура → «Включить диктовку». Затем обновите страницу.',
-      'service-not-allowed': 'Распознавание речи выключено: Настройки → Основные → Клавиатура → «Включить диктовку».',
-      'network': 'Нет связи с распознаванием речи (у Safari оно работает через интернет). Проверьте интернет и нажмите ещё раз.',
-      'no-speech': 'Ничего не услышал. Нажмите и скажите слово громче, ближе к микрофону.',
-      'aborted': 'Распознавание прервано. Нажмите ещё раз.',
-      'language-not-supported': 'Распознавание английского недоступно на этом устройстве.'
-    }[code] || 'Не получилось (' + code + '). Нажмите ещё раз; не помогло — обновите страницу.';
-  }
-
-  return { available, mics, setMic, getMic, record, recognize, judge, release, stopAll, explain };
+  return { available, mics, setMic, getMic, record, judge, release, stopAll };
 })();
