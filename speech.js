@@ -57,17 +57,15 @@ const Speech = (() => {
     try { r = new MediaRecorder(s, mt ? { mimeType: mt } : {}); } catch (e) { free(); throw e; }
     recorder = r;
     const parts = [];
-    let timer, guard, hard;
+    let timer, guard;
     const done = new Promise((res, rej) => {
       r.ondataavailable = e => e.data.size && parts.push(e.data);
-      // Страховка: запись не сообщила об окончании — отпустить микрофон и сбросить состояние
-      hard = setTimeout(() => { free(); if (recorder === r) recorder = null; rej(new Error('timeout')); }, maxMs + 3000);
       r.onstop = () => {
-        clearTimeout(timer); clearTimeout(guard); clearTimeout(hard); free();
+        clearTimeout(timer); clearTimeout(guard); free();
         if (recorder === r) recorder = null;
         res({ url: URL.createObjectURL(new Blob(parts, { type: r.mimeType })), label });
       };
-      r.onerror = e => { clearTimeout(timer); clearTimeout(guard); clearTimeout(hard); free(); if (recorder === r) recorder = null; rej(e.error || new Error('record-error')); };
+      r.onerror = e => { clearTimeout(timer); clearTimeout(guard); free(); if (recorder === r) recorder = null; rej(e.error || new Error('record-error')); };
     });
     const stop = () => {
       if (r.state !== 'inactive') r.stop();
@@ -81,75 +79,26 @@ const Speech = (() => {
 
   // Распознавание: что услышал компьютер и насколько это близко к ожидаемому.
   // Возвращает {heard:[варианты], verdict:'ok'|'close'|'no', best}
-  // Распознавание: что услышал телефон и насколько это близко к ожидаемому.
-  // Возвращает {heard:[варианты], verdict:'ok'|'close'|'no', best, log:[события]}.
-  // Страховка от зависания (iPhone иногда не присылает конец распознавания): через LISTEN_MS
-  // распознавание останавливается само, ещё через GRACE_MS — сброс принудительно (ошибка 'timeout').
-  const LISTEN_MS = 6000, GRACE_MS = 2000;
   function recognize(expected) {
     return new Promise((resolve, reject) => {
       if (!SR) return reject(new Error('no-recognition'));
       release();                          // запись и её поток — отпустить до распознавания
       if (recog) { try { recog.abort(); } catch (e) {} }
       const r = recog = new SR();
-      r.lang = 'en-US'; r.interimResults = false; r.maxAlternatives = 10; r.continuous = false;
-      const t0 = Date.now(), log = [], heard = [];
-      const note = (ev, x) => log.push(((Date.now() - t0) / 1000).toFixed(1) + ' с ' + ev + (x ? ': ' + x : ''));
-      let settled = false, t1, t2, t3;
-      const finish = (ok, val) => {
-        if (settled) return; settled = true;
-        clearTimeout(t1); clearTimeout(t2); clearTimeout(t3);
-        if (recog === r) recog = null;
-        if (ok) resolve(val); else { val.log = log; reject(val); }
-      };
-      ['audiostart', 'soundstart', 'speechstart', 'speechend', 'soundend', 'audioend'].forEach(ev => { r['on' + ev] = () => note(ev); });
+      r.lang = 'en-US'; r.interimResults = false; r.maxAlternatives = 5; r.continuous = false;
+      let got = null;
       r.onresult = e => {
-        // Берём все варианты всех окончательных результатов
-        for (let k = e.resultIndex || 0; k < e.results.length; k++) {
-          const res = e.results[k];
-          if (res.isFinal === false) continue;
-          for (let i = 0; i < res.length; i++) {
-            const t = (res[i].transcript || '').trim();
-            note('результат ' + k + '.' + i, '«' + t + '»' + (res[i].confidence ? ' ' + res[i].confidence.toFixed(2) : ''));
-            if (t && !heard.includes(t)) heard.push(t);
-          }
-        }
-        // Результат есть, а конец может не прийти (iPhone) — не ждать дольше 1,2 с
-        clearTimeout(t3);
-        if (heard.length) t3 = setTimeout(() => { note('конец не пришёл, беру результат'); try { r.abort(); } catch (e) {} finish(true, { ...judge(expected, heard), log }); }, 1200);
+        const res = e.results[0], heard = [];
+        for (let i = 0; i < res.length; i++) heard.push(res[i].transcript.trim());
+        got = judge(expected, heard);
       };
-      r.onerror = e => { note('ошибка', e.error); if (!heard.length) finish(false, new Error(e.error || 'error')); };
-      r.onend = () => {
-        note('конец');
-        heard.length ? finish(true, { ...judge(expected, heard), log }) : finish(false, new Error('no-speech'));
-      };
-      t1 = setTimeout(() => {
-        note('остановка по времени');
-        try { r.stop(); } catch (e) {}
-        t2 = setTimeout(() => {
-          note('принудительный сброс');
-          try { r.abort(); } catch (e) {}
-          heard.length ? finish(true, { ...judge(expected, heard), log }) : finish(false, new Error('timeout'));
-        }, GRACE_MS);
-      }, LISTEN_MS);
-      note('старт');
-      try { r.start(); } catch (e) { finish(false, e); }
+      r.onerror = e => { if (!got) reject(new Error(e.error || 'error')); };
+      r.onend = () => { if (recog === r) recog = null; got ? resolve(got) : reject(new Error('no-speech')); };
+      try { r.start(); } catch (e) { reject(e); }
     });
   }
 
-  // Созвучия: короткие слова распознаватель часто пишет иначе («be» → «bee», «B»).
-  // Любой вариант, совпавший со словом или его созвучием, — «Верно».
-  const SOUNDS_LIKE = {
-    be: ['bee', 'b'], i: ['eye', 'aye', 'ai'], a: ['uh', 'ah', 'eh', 'ay'], the: ['thee', 'duh', 'da', 'tha'],
-    to: ['two', 'too', '2'], two: ['to', 'too', '2'], too: ['to', 'two'], for: ['four', 'fore', '4'], four: ['for', '4'],
-    of: ['ov', 'uv'], in: ['inn'], it: ['itt'], one: ['won', '1'], eight: ['ate', '8'],
-    no: ['know'], know: ['no'], see: ['sea', 'c'], you: ['u', 'ewe'], why: ['y'], by: ['buy', 'bye'], buy: ['by', 'bye'],
-    so: ['sew'], new: ['knew'], would: ['wood'], there: ['their', "they're"], hour: ['our'], week: ['weak'], meet: ['meat'],
-    wait: ['weight'], right: ['write', 'rite'], write: ['right'], hear: ['here'], here: ['hear'], break: ['brake'],
-    whole: ['hole'], where: ['wear'], wear: ['where'], which: ['witch'], piece: ['peace'], red: ['read'], road: ['rode'],
-    sale: ['sail'], some: ['sum'], through: ['threw'], way: ['weigh'], not: ['knot'], or: ['oar'], die: ['dye']
-  };
-  const norm = t => t.toLowerCase().replace(/[^a-z0-9' ]/g, ' ').replace(/\s+/g, ' ').trim();
+  const norm = t => t.toLowerCase().replace(/[^a-z' ]/g, ' ').replace(/\s+/g, ' ').trim();
   function lev(a, b) {
     const d = Array.from({ length: b.length + 1 }, (_, i) => i);
     for (let i = 1; i <= a.length; i++) {
@@ -163,14 +112,12 @@ const Speech = (() => {
     return d[b.length];
   }
   function judge(expected, heard) {
-    const e = norm(expected), ok = new Set([e, ...(SOUNDS_LIKE[e] || [])]);
+    const e = norm(expected);
     let best = heard[0] || '', score = 0;
     for (const h of heard) {
-      const n = norm(h), words = n.split(' ');
-      // Совпало целиком; или короткая фраза (до 2 слов) содержит слово: «the water» для «water».
-      // В длинной посторонней фразе («across the social») короткое «the» не засчитываем.
-      const s = ok.has(n) || (words.length <= 2 && words.some(x => ok.has(x))) ? 1
-        : 1 - lev(n, e) / Math.max(n.length, e.length, 1);
+      const n = norm(h);
+      // Слово целиком внутри услышанного («the water» для «water») — тоже засчитываем
+      const s = n === e || n.split(' ').includes(e) ? 1 : 1 - lev(n, e) / Math.max(n.length, e.length, 1);
       if (s > score) { score = s; best = h; }
     }
     return { heard, best, verdict: score >= 0.999 ? 'ok' : score >= 0.6 ? 'close' : 'no' };
@@ -185,8 +132,7 @@ const Speech = (() => {
       'network': 'Нет связи с распознаванием речи (у Safari оно работает через интернет). Проверьте интернет и нажмите ещё раз.',
       'no-speech': 'Ничего не услышал. Нажмите и скажите слово громче, ближе к микрофону.',
       'aborted': 'Распознавание прервано. Нажмите ещё раз.',
-      'language-not-supported': 'Распознавание английского недоступно на этом устройстве.',
-      'timeout': 'Не расслышал. Нажмите ещё раз и скажите слово сразу после нажатия.'
+      'language-not-supported': 'Распознавание английского недоступно на этом устройстве.'
     }[code] || 'Не получилось (' + code + '). Нажмите ещё раз; не помогло — обновите страницу.';
   }
 

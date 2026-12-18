@@ -90,16 +90,6 @@ async function listen(word, onRetry) {
   }
 }
 const explainErr = e => Speech.explain ? Speech.explain(e.message) : 'Не получилось: ' + e.message;
-// Подробности распознавания — только если включены в Настройках (для разбора неполадок)
-const srDetails = (log, heard) => !st.settings.srDebug || !(log?.length || heard?.length) ? '' :
-  `<details class="srlog" open><summary>Подробности распознавания</summary><pre>${esc([
-    'Все варианты: ' + (heard?.length ? heard.map(h => '«' + h + '»').join(', ') : 'нет'),
-    ...(log || []), 'Браузер: ' + navigator.userAgent].join('\n'))}</pre></details>`;
-// Коротко: первые 2–3 услышанных варианта
-const heardShort = (heard, best) => {
-  const rest = heard.filter(h => h !== best).slice(0, 2);
-  return rest.length ? `<br><span class="muted">ещё: ${rest.map(h => '«' + esc(h) + '»').join(', ')}</span>` : '';
-};
 
 // ---------- шапка и предупреждения ----------
 function header() {
@@ -167,10 +157,9 @@ function study() {
   const chkHtml = !chk ? '' : chk.verdict === 'ok'
     ? `<div class="check ok">Верно — телефон услышал «${esc(chk.best)}»</div>`
     : `<div class="check ${chk.verdict}">${chk.verdict === 'close' ? 'Почти' : 'Не то'} — правильно: <b>${esc(w.en)}</b>${chk.best ? `. Телефон услышал «${esc(chk.best)}»` : ''}</div>`;
-  const chkMore = chk ? srDetails(chk.log, chk.heard) : '';
   const t = now();
   el.innerHTML = `<div class="card"><div class="kind"><span>${kind}</span><span>№ ${w.rank}</span></div>
-    ${chkHtml}${chkMore}
+    ${chkHtml}
     <div class="en">${esc(w.en)}</div>
     <div class="ru" style="font-size:20px;font-weight:600">${esc(w.ru)}</div>
     ${w.ex ? `<div class="ex"><div class="ex-en">${esc(w.ex.en)}</div><div class="ex-ru">${esc(w.ex.ru)}</div></div>` : ''}
@@ -221,12 +210,12 @@ async function frontSay(w) {
   try {
     const r = await listen(w.en, () => { out.textContent = 'Микрофон освобождается… Скажите слово ещё раз.'; });
     if (cur !== my) return;                       // за это время ушли на другую карточку
-    cur.check = { verdict: r.verdict, best: r.best, heard: r.heard, log: r.log };
+    cur.check = { verdict: r.verdict, best: r.best };
     shown = true; study();
     play(w.id, false, blockedHint);              // после проверки слово звучит всегда
   } catch (e) {
     if (cur !== my || !b.isConnected) return;
-    out.innerHTML = esc(explainErr(e)) + srDetails(e.log);
+    out.textContent = explainErr(e);
     b.disabled = false; $('show').disabled = false;
     b.textContent = 'Сказать и проверить'; b.classList.remove('live');
   }
@@ -288,9 +277,10 @@ function speechBlock(el, w) {
     try {
       const r = await listen(w.en, () => { out.textContent = 'Микрофон освобождается… Скажите «' + w.en + '» ещё раз.'; });
       const v = { ok: ['v-ok', 'Понял'], close: ['v-close', 'Почти'], no: ['v-no', 'Не понял'] }[r.verdict];
-      out.innerHTML = `<span class="verdict ${v[0]}">${v[1]}</span> — услышал: «${esc(r.best)}»` + heardShort(r.heard, r.best) + srDetails(r.log, r.heard);
+      out.innerHTML = `<span class="verdict ${v[0]}">${v[1]}</span> — услышал: «${esc(r.best)}»` +
+        (r.heard.length > 1 ? `<br><span class="muted">другие варианты: ${r.heard.slice(1).map(esc).join(', ')}</span>` : '');
     } catch (e) {
-      out.innerHTML = esc(explainErr(e)) + srDetails(e.log);
+      out.textContent = explainErr(e);
     }
     if (!say.isConnected) return;
     say.disabled = false; if (rec) rec.disabled = false;
@@ -311,8 +301,7 @@ function speechBlock(el, w) {
       mine.dataset.url = res.url; mine.src = res.url; mine.hidden = false; mine.play().catch(() => {});
       out.textContent = 'Сравните со звучанием: «Послушать», затем своя запись.';
     } catch (e) {
-      out.textContent = e.message === 'timeout' ? 'Запись не завершилась сама — сбросил. Нажмите «Записать себя» ещё раз.'
-        : 'Запись не удалась: ' + (e.name === 'NotAllowedError' ? 'нет разрешения на микрофон.' : (e.message || e.name));
+      out.textContent = 'Запись не удалась: ' + (e.name === 'NotAllowedError' ? 'нет разрешения на микрофон.' : (e.message || e.name));
     } finally {
       delete rec.dataset.on; delete rec.dataset.busy;
       rec.textContent = 'Записать себя'; rec.classList.remove('live');
@@ -451,9 +440,6 @@ async function settings() {
     <h2>Проверка произношения</h2>
     <p class="muted">Запись голоса: ${a.record ? 'есть' : 'нет'} · распознавание речи: ${a.recognize ? 'есть' : 'нет'}${a.standalone ? ' · открыто значком «Домой»' : ''}.
     Распознавание выполняет браузер (у Safari — серверы Apple), нужен интернет.</p>
-    <details class="srset"><summary>Для проверки неполадок</summary>
-      <label><input type="checkbox" id="sDebug" ${s.srDebug ? 'checked' : ''} style="width:auto;min-height:0;margin-right:8px">Показывать подробности распознавания</label>
-      <p class="muted">Под результатом появится, что именно прислал распознаватель. Включайте, только если Вас об этом попросили.</p></details>
     <h2>Сброс</h2>
     <p class="muted">Начать всё сначала на этом устройстве. Перед сбросом сохраняется копия в браузере.</p>
     <button id="reset">Сбросить прогресс</button>
@@ -462,7 +448,6 @@ async function settings() {
   $('sNew').onchange = e => { s.newPerDay = +e.target.value; save(); header(); };
   $('sQuiz').onchange = e => { s.quizEvery = +e.target.value; save(); };
   $('sAuto').onchange = e => { s.autoplay = e.target.checked; save(); };
-  $('sDebug').onchange = e => { s.srDebug = e.target.checked; save(); };
   $('reset').onclick = () => {
     if (!confirm('Сбросить весь прогресс на этом устройстве? Копия сохранится в браузере, но лучше сначала сохранить её файлом (Прогресс → Сохранить файлом).')) return;
     try { localStorage.setItem(BACKUP, JSON.stringify(st)); } catch (e) {}

@@ -86,10 +86,3 @@ button.live:disabled{opacity:1}
 .grades button.rec{border-width:3px;box-shadow:0 0 0 3px rgba(31,63,153,.25)}
 .grades button.rec small{font-weight:700}
 button.pulse{background:var(--brand);color:var(--brand-ink);border-color:var(--brand);animation:livepulse 1.2s ease-in-out infinite}
-
-/* Подробности распознавания (включаются в Настройках) */
-details.srlog{margin-top:6px;font-size:12px}
-details.srlog summary{cursor:pointer;color:var(--mute)}
-details.srlog pre{white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;margin:4px 0 0;font:12px/1.4 ui-monospace,Menlo,monospace}
-details.srset{margin:8px 0}
-details.srset summary{cursor:pointer;color:var(--mute)}
