@@ -91,10 +91,22 @@ async function listen(word, onRetry) {
 }
 const explainErr = e => Speech.explain ? Speech.explain(e.message) : 'Не получилось: ' + e.message;
 // Подробности распознавания — только если включены в Настройках (для разбора неполадок)
-const srDetails = (log, heard) => !st.settings.srDebug || !(log?.length || heard?.length) ? '' :
+const srDetails = (log, heard, mic) => !st.settings.srDebug || !(log?.length || heard?.length) ? '' :
   `<details class="srlog" open><summary>Подробности распознавания</summary><pre>${esc([
     'Все варианты: ' + (heard?.length ? heard.map(h => '«' + h + '»').join(', ') : 'нет'),
-    ...(log || []), 'Браузер: ' + navigator.userAgent].join('\n'))}</pre></details>`;
+    ...(log || []), 'Микрофон: ' + (mic || 'не известен (название будет видно после «Записать себя»)'),
+    'Браузер: ' + navigator.userAgent].join('\n'))}</pre></details>`;
+// Совет для iPhone с проводными наушниками: с микрофоном телефона распознавание работает,
+// с гарнитурой — хуже (проверено руководителем 17.12). Выбрать микрофон для распознавания страница не может.
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+async function micInfo() {
+  const label = await (Speech.inputLabel?.() || Promise.resolve(''));
+  const hs = isIOS && Speech.isHeadset ? Speech.isHeadset(label) : false;
+  const tip = hs === true ? 'С проводными наушниками распознавание хуже — поднесите микрофон на проводе ко рту или проверяйте слово без наушников.'
+    : hs === null ? 'Если Вы в проводных наушниках: с ними распознавание хуже — поднесите микрофон на проводе ко рту или проверьте слово без наушников.' : '';
+  return { label, tip };
+}
+const tipHtml = t => t ? `<div class="mictip">${esc(t)}</div>` : '';
 // Коротко: первые 2–3 услышанных варианта
 const heardShort = (heard, best) => {
   const rest = heard.filter(h => h !== best).slice(0, 2);
@@ -167,7 +179,7 @@ function study() {
   const chkHtml = !chk ? '' : chk.verdict === 'ok'
     ? `<div class="check ok">Верно — телефон услышал «${esc(chk.best)}»</div>`
     : `<div class="check ${chk.verdict}">${chk.verdict === 'close' ? 'Почти' : 'Не то'} — правильно: <b>${esc(w.en)}</b>${chk.best ? `. Телефон услышал «${esc(chk.best)}»` : ''}</div>`;
-  const chkMore = chk ? srDetails(chk.log, chk.heard) : '';
+  const chkMore = chk ? (chk.verdict !== 'ok' ? tipHtml(chk.tip) : '') + srDetails(chk.log, chk.heard, chk.mic) : '';
   const t = now();
   el.innerHTML = `<div class="card"><div class="kind"><span>${kind}</span><span>№ ${w.rank}</span></div>
     ${chkHtml}${chkMore}
@@ -221,12 +233,16 @@ async function frontSay(w) {
   try {
     const r = await listen(w.en, () => { out.textContent = 'Микрофон освобождается… Скажите слово ещё раз.'; });
     if (cur !== my) return;                       // за это время ушли на другую карточку
-    cur.check = { verdict: r.verdict, best: r.best, heard: r.heard, log: r.log };
+    const mi = await micInfo();
+    if (cur !== my) return;
+    cur.check = { verdict: r.verdict, best: r.best, heard: r.heard, log: r.log, mic: mi.label, tip: mi.tip };
     shown = true; study();
     play(w.id, false, blockedHint);              // после проверки слово звучит всегда
   } catch (e) {
     if (cur !== my || !b.isConnected) return;
-    out.innerHTML = esc(explainErr(e)) + srDetails(e.log);
+    const mi = await micInfo();
+    if (cur !== my || !b.isConnected) return;
+    out.innerHTML = esc(explainErr(e)) + (/not-allowed/.test(e.message) ? '' : tipHtml(mi.tip)) + srDetails(e.log, null, mi.label);
     b.disabled = false; $('show').disabled = false;
     b.textContent = 'Сказать и проверить'; b.classList.remove('live');
   }
@@ -288,9 +304,12 @@ function speechBlock(el, w) {
     try {
       const r = await listen(w.en, () => { out.textContent = 'Микрофон освобождается… Скажите «' + w.en + '» ещё раз.'; });
       const v = { ok: ['v-ok', 'Понял'], close: ['v-close', 'Почти'], no: ['v-no', 'Не понял'] }[r.verdict];
-      out.innerHTML = `<span class="verdict ${v[0]}">${v[1]}</span> — услышал: «${esc(r.best)}»` + heardShort(r.heard, r.best) + srDetails(r.log, r.heard);
+      const mi = await micInfo();
+      out.innerHTML = `<span class="verdict ${v[0]}">${v[1]}</span> — услышал: «${esc(r.best)}»` + heardShort(r.heard, r.best) +
+        (r.verdict !== 'ok' ? tipHtml(mi.tip) : '') + srDetails(r.log, r.heard, mi.label);
     } catch (e) {
-      out.innerHTML = esc(explainErr(e)) + srDetails(e.log);
+      const mi = await micInfo();
+      out.innerHTML = esc(explainErr(e)) + (/not-allowed/.test(e.message) ? '' : tipHtml(mi.tip)) + srDetails(e.log, null, mi.label);
     }
     if (!say.isConnected) return;
     say.disabled = false; if (rec) rec.disabled = false;

@@ -29,6 +29,24 @@ const Speech = (() => {
   });
 
   // Список микрофонов (на iPhone он из одного пункта — система выбирает сама)
+  // Какой микрофон сейчас слушает: название запоминается при записи; иначе — из списка устройств
+  // (названия браузер отдаёт только после разрешения на микрофон). Пустая строка — неизвестно.
+  let lastLabel = '';
+  async function inputLabel() {
+    if (lastLabel) return lastLabel;
+    try {
+      const ins = (await md.enumerateDevices()).filter(d => d.kind === 'audioinput' && d.label);
+      return (ins.find(d => d.deviceId === 'default') || ins[0])?.label || '';
+    } catch (e) { return ''; }
+  }
+  // Гарнитура (проводные наушники с микрофоном) — по названию устройства ввода.
+  // true — гарнитура, false — встроенный микрофон, null — определить нельзя.
+  function isHeadset(label) {
+    if (!label) return null;
+    if (/headset|headphone|earpod|earphone|наушн|гарнитур|lightning|usb|wired|проводн|внешн|external/i.test(label)) return true;
+    if (/iphone|ipad|built-?in|встроен/i.test(label)) return false;
+    return null;
+  }
   async function mics() {
     try {
       return (await md.enumerateDevices()).filter(d => d.kind === 'audioinput' && d.deviceId)
@@ -52,6 +70,7 @@ const Speech = (() => {
     streams.add(s);
     const free = () => { s.getTracks().forEach(t => t.stop()); streams.delete(s); };
     const label = s.getAudioTracks()[0]?.label || '';
+    if (label) lastLabel = label;
     const mt = ['audio/mp4', 'audio/webm'].find(t => MediaRecorder.isTypeSupported?.(t)) || '';
     let r;
     try { r = new MediaRecorder(s, mt ? { mimeType: mt } : {}); } catch (e) { free(); throw e; }
@@ -190,5 +209,5 @@ const Speech = (() => {
     }[code] || 'Не получилось (' + code + '). Нажмите ещё раз; не помогло — обновите страницу.';
   }
 
-  return { available, mics, setMic, getMic, record, recognize, judge, release, stopAll, explain };
+  return { available, mics, setMic, getMic, record, recognize, judge, release, stopAll, explain, inputLabel, isHeadset };
 })();
