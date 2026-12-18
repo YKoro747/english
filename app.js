@@ -51,14 +51,15 @@ function audioReady(id) {
 // Заранее подготовить звук: на iPhone воспроизведение разрешено только сразу по нажатию,
 // поэтому к моменту нажатия файл уже должен быть в памяти.
 const prefetch = ids => ids.forEach(id => audioReady(id).catch(() => {}));
-function play(id, slow) {
+// onBlocked — вызывается, если телефон не дал запустить звук без нажатия (iPhone: NotAllowedError)
+function play(id, slow, onBlocked) {
   const w = BY[id];
   const go = url => {
     player.src = url;
     player.preservesPitch = true;
     player.playbackRate = slow ? 0.7 : 1;
     player.onerror = () => speakFallback(w.en, slow);
-    player.play().catch(() => speakFallback(w.en, slow));
+    player.play().catch(e => (e?.name === 'NotAllowedError' && onBlocked) ? onBlocked() : speakFallback(w.en, slow));
   };
   if (urls[id]) return go(urls[id]);
   audioReady(id).then(go, () => speakFallback(w.en, slow));
@@ -69,6 +70,26 @@ function speakFallback(text, slow) {
   u.lang = 'en-US'; u.rate = slow ? 0.6 : 0.9;
   speechSynthesis.cancel(); speechSynthesis.speak(u);
 }
+
+// ---------- распознавание: общие правила ----------
+// Перед распознаванием на iPhone всё, что держит звук, должно быть отпущено: запись, её поток,
+// плеер слова и плеер своей записи. Иначе Safari отвечает ошибкой audio-capture.
+function quietAudio(...extra) {
+  Speech.release?.();
+  for (const m of [player, ...extra]) if (m) { m.pause(); m.removeAttribute('src'); m.load(); }
+  window.speechSynthesis?.cancel();
+}
+// Распознать слово; при audio-capture — подождать и попробовать ещё раз, один раз
+async function listen(word, onRetry) {
+  try { return await Speech.recognize(word); }
+  catch (e) {
+    if (e.message !== 'audio-capture') throw e;
+    onRetry?.();
+    await new Promise(ok => setTimeout(ok, 800));
+    return Speech.recognize(word);
+  }
+}
+const explainErr = e => Speech.explain ? Speech.explain(e.message) : 'Не получилось: ' + e.message;
 
 // ---------- шапка и предупреждения ----------
 function header() {
@@ -116,17 +137,29 @@ function study() {
   const kind = { new: 'Новое слово', learn: 'Заучивание', review: 'Повторение' }[cur.kind];
   const knownBtn = cur.kind === 'new' ? '<button id="known" class="known">Уже знаю — больше не показывать</button>' : '';
   const undo = undoKnown && BY[undoKnown] ? `<div class="undo">«${esc(BY[undoKnown].en)}» больше не покажу. <button id="undoK">Вернуть</button></div>` : '';
+  const canSay = Speech.available().recognize;
   if (!shown) {
     el.innerHTML = `${undo}<div class="card"><div class="kind"><span>${kind}</span><span>№ ${w.rank}</span></div>
       <div class="ru">${esc(w.ru)}</div>
-      <div class="hint">Вспомните английское слово и скажите его вслух.</div>
-      <button class="main" id="show" style="margin-top:auto">Показать ответ</button>${knownBtn}</div>`;
+      <div class="hint">${canSay ? 'Вспомните английское слово. Нажмите «Сказать и проверить» и произнесите его — телефон проверит. Или просто откройте ответ.' : 'Вспомните английское слово и скажите его вслух.'}</div>
+      <div class="row front-btns" style="margin-top:auto">
+        ${canSay ? '<button class="main" id="fsay">Сказать и проверить</button>' : ''}
+        <button ${canSay ? '' : 'class="main"'} id="show">Показать ответ</button></div>
+      <div id="fOut" class="muted"></div>${knownBtn}</div>`;
     $('show').onclick = reveal;
+    if (canSay) $('fsay').onclick = () => frontSay(w);
     studyExtras(w);
     return;
   }
+  // Итог проверки на лицевой стороне и рекомендуемая оценка (ставит сам ученик)
+  const chk = cur.check;
+  const recG = chk ? { ok: 2, close: 1, no: 0 }[chk.verdict] : -1;
+  const chkHtml = !chk ? '' : chk.verdict === 'ok'
+    ? `<div class="check ok">Верно — телефон услышал «${esc(chk.best)}»</div>`
+    : `<div class="check ${chk.verdict}">${chk.verdict === 'close' ? 'Почти' : 'Не то'} — правильно: <b>${esc(w.en)}</b>${chk.best ? `. Телефон услышал «${esc(chk.best)}»` : ''}</div>`;
   const t = now();
   el.innerHTML = `<div class="card"><div class="kind"><span>${kind}</span><span>№ ${w.rank}</span></div>
+    ${chkHtml}
     <div class="en">${esc(w.en)}</div>
     <div class="ru" style="font-size:20px;font-weight:600">${esc(w.ru)}</div>
     ${w.ex ? `<div class="ex"><div class="ex-en">${esc(w.ex.en)}</div><div class="ex-ru">${esc(w.ex.ru)}</div></div>` : ''}
@@ -134,9 +167,7 @@ function study() {
     <div class="row"><button id="pl">Послушать</button><button id="sl">Медленно</button></div>
     <div class="speech" id="sp"></div>${knownBtn}</div>
     <div class="grades">
-      <button class="g0" data-g="0">Не знаю<small>${SRS.preview(c, 0, t)}</small></button>
-      <button class="g1" data-g="1">Сомневаюсь<small>${SRS.preview(c, 1, t)}</small></button>
-      <button class="g2" data-g="2">Знаю<small>${SRS.preview(c, 2, t)}</small></button>
+      ${['Не знаю', 'Сомневаюсь', 'Знаю'].map((t0, g) => `<button class="g${g}${g === recG ? ' rec' : ''}" data-g="${g}">${t0}<small>${g === recG ? 'советую · ' : ''}${SRS.preview(c, g, t)}</small></button>`).join('')}
     </div>`;
   $('pl').onclick = () => play(w.id, false);
   $('sl').onclick = () => play(w.id, true);
@@ -161,7 +192,33 @@ function unmarkKnown(id) {
 }
 function reveal() {
   shown = true; study();
-  if (st.settings.autoplay) play(cur.word.id, false);
+  if (st.settings.autoplay) play(cur.word.id, false, blockedHint);
+}
+// Звук не запустился сам (iPhone разрешает звук только по нажатию) — выделить «Послушать»
+function blockedHint() {
+  const b = $('pl'); if (!b) return;
+  b.classList.add('pulse'); b.textContent = '▶ Послушать';
+  b.addEventListener('click', () => { b.classList.remove('pulse'); b.textContent = 'Послушать'; }, { once: true });
+}
+// «Сказать и проверить» на лицевой стороне: распознать, затем открыть ответ с пометкой
+async function frontSay(w) {
+  const b = $('fsay'), out = $('fOut'), my = cur;
+  quietAudio();
+  b.disabled = true; $('show').disabled = true;
+  b.textContent = 'Слушаю — говорите'; b.classList.add('live');
+  out.textContent = 'Скажите английское слово сейчас.';
+  try {
+    const r = await listen(w.en, () => { out.textContent = 'Микрофон освобождается… Скажите слово ещё раз.'; });
+    if (cur !== my) return;                       // за это время ушли на другую карточку
+    cur.check = { verdict: r.verdict, best: r.best };
+    shown = true; study();
+    play(w.id, false, blockedHint);              // после проверки слово звучит всегда
+  } catch (e) {
+    if (cur !== my || !b.isConnected) return;
+    out.textContent = explainErr(e);
+    b.disabled = false; $('show').disabled = false;
+    b.textContent = 'Сказать и проверить'; b.classList.remove('live');
+  }
 }
 function answer(g) {
   const w = cur.word, h = rollDay();
@@ -209,11 +266,7 @@ function speechBlock(el, w) {
   const out = $('spOut'), say = $('say'), rec = $('rec'), mine = $('mine');
   // Перед распознаванием на iPhone всё, что держит звук, должно быть отпущено: запись, её поток,
   // плеер слова и плеер своей записи. Иначе Safari отвечает ошибкой audio-capture.
-  const quiet = () => {
-    Speech.release?.();
-    for (const m of [player, mine]) if (m) { m.pause(); m.removeAttribute('src'); m.load(); }
-    window.speechSynthesis?.cancel();
-  };
+  const quiet = () => quietAudio(mine);
   const restoreMine = () => { if (mine?.dataset.url) { mine.src = mine.dataset.url; mine.hidden = false; } };
   if (say) say.onclick = async () => {
     if (rec?.dataset.on) return;
@@ -222,20 +275,12 @@ function speechBlock(el, w) {
     say.textContent = 'Слушаю — говорите'; say.classList.add('live');
     out.textContent = 'Скажите «' + w.en + '» сейчас.';
     try {
-      let r;
-      try { r = await Speech.recognize(w.en); }
-      catch (e) {
-        // Микрофон ещё не отпущен после записи — подождать и попробовать ещё раз, один раз
-        if (e.message !== 'audio-capture') throw e;
-        out.textContent = 'Микрофон освобождается… Скажите «' + w.en + '» ещё раз.';
-        await new Promise(ok => setTimeout(ok, 800));
-        r = await Speech.recognize(w.en);
-      }
+      const r = await listen(w.en, () => { out.textContent = 'Микрофон освобождается… Скажите «' + w.en + '» ещё раз.'; });
       const v = { ok: ['v-ok', 'Понял'], close: ['v-close', 'Почти'], no: ['v-no', 'Не понял'] }[r.verdict];
       out.innerHTML = `<span class="verdict ${v[0]}">${v[1]}</span> — услышал: «${esc(r.best)}»` +
         (r.heard.length > 1 ? `<br><span class="muted">другие варианты: ${r.heard.slice(1).map(esc).join(', ')}</span>` : '');
     } catch (e) {
-      out.textContent = Speech.explain ? Speech.explain(e.message) : 'Не получилось: ' + e.message;
+      out.textContent = explainErr(e);
     }
     if (!say.isConnected) return;
     say.disabled = false; if (rec) rec.disabled = false;

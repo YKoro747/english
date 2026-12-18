@@ -76,3 +76,13 @@ details.marked button.back{min-height:0;padding:4px 10px;font-size:14px;flex:non
 button.live{background:#c62828;border-color:#c62828;color:#fff;animation:livepulse 1.2s ease-in-out infinite}
 button.live:disabled{opacity:1}
 @keyframes livepulse{50%{box-shadow:0 0 0 6px rgba(198,40,40,.3)}}
+
+/* Проверка на лицевой стороне: пометка, рекомендуемая оценка, «Послушать», если звук не запустился сам */
+.front-btns button{min-height:56px}
+.check{padding:10px 14px;border-radius:10px;font-weight:600;font-size:17px;color:#fff}
+.check.ok{background:#1d7a3a}
+.check.close{background:#9a6a00}
+.check.no{background:#c62828}
+.grades button.rec{border-width:3px;box-shadow:0 0 0 3px rgba(31,63,153,.25)}
+.grades button.rec small{font-weight:700}
+button.pulse{background:var(--brand);color:var(--brand-ink);border-color:var(--brand);animation:livepulse 1.2s ease-in-out infinite}
