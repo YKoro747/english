@@ -71,25 +71,44 @@ function speakFallback(text, slow) {
   speechSynthesis.cancel(); speechSynthesis.speak(u);
 }
 
-// ---------- распознавание: общие правила ----------
-// Перед распознаванием на iPhone всё, что держит звук, должно быть отпущено: запись, её поток,
-// плеер слова и плеер своей записи. Иначе Safari отвечает ошибкой audio-capture.
-function quietAudio(...extra) {
-  Speech.release?.();
-  for (const m of [player, ...extra]) if (m) { m.pause(); m.removeAttribute('src'); m.load(); }
-  window.speechSynthesis?.cancel();
+// ---------- проверка слова: поле ответа (диктовка с клавиатуры iPhone или печать) ----------
+// Распознавание речи через страницу в Safari iOS срабатывает один раз, потом держит микрофон (проверено
+// 17.12), поэтому проверка идёт через встроенную диктовку клавиатуры: 🎤 на клавиатуре или печать.
+// answerBox(box, w, onDone): показать в box поле с фокусом; onDone({verdict, best}) — после проверки.
+const AUTO_MS = 1500;
+function answerBox(box, w, onDone) {
+  player.pause();
+  box.innerHTML = `<div class="ans-hint">Нажмите 🎤 на клавиатуре и скажите слово — или напечатайте</div>
+    <div class="ans"><input id="ansIn" type="text" lang="en" inputmode="text" enterkeyhint="done"
+      autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Ваш ответ по-английски">
+    <button class="main" id="ansGo">Проверить</button></div>`;
+  const inp = box.querySelector('#ansIn'), go = box.querySelector('#ansGo');
+  inp.focus();                              // в том же нажатии — тогда iPhone сразу показывает клавиатуру
+  let t, whole = false, fired = false;
+  const check = () => {
+    clearTimeout(t);
+    const v = inp.value.trim();
+    if (!v || fired) { if (!v) inp.focus(); return; }
+    fired = true;
+    inp.blur();                             // убрать клавиатуру, чтобы не закрывала кнопки оценки
+    const r = Speech.judge(w.en, [v]);
+    box.innerHTML = '';
+    onDone({ verdict: r.verdict, best: v });
+  };
+  // Автопроверка: диктовка (и подсказка клавиатуры) вставляет слово целиком. Если текст пришёл сразу
+  // несколькими буквами и потом 1,5 с не меняется — проверяем сами. Побуквенную печать не торопим:
+  // её проверяют «Проверить» или Enter.
+  let prev = '';
+  inp.addEventListener('input', () => {
+    const v = inp.value;
+    if (v.length - prev.length >= 2 || (v && !prev && v.length >= 2)) whole = true;
+    prev = v;
+    clearTimeout(t);
+    if (whole && v.trim()) t = setTimeout(check, AUTO_MS);
+  });
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); check(); } });
+  go.onclick = check;
 }
-// Распознать слово; при audio-capture — подождать и попробовать ещё раз, один раз
-async function listen(word, onRetry) {
-  try { return await Speech.recognize(word); }
-  catch (e) {
-    if (e.message !== 'audio-capture') throw e;
-    onRetry?.();
-    await new Promise(ok => setTimeout(ok, 800));
-    return Speech.recognize(word);
-  }
-}
-const explainErr = e => Speech.explain ? Speech.explain(e.message) : 'Не получилось: ' + e.message;
 
 // ---------- шапка и предупреждения ----------
 function header() {
@@ -137,15 +156,15 @@ function study() {
   const kind = { new: 'Новое слово', learn: 'Заучивание', review: 'Повторение' }[cur.kind];
   const knownBtn = cur.kind === 'new' ? '<button id="known" class="known">Уже знаю — больше не показывать</button>' : '';
   const undo = undoKnown && BY[undoKnown] ? `<div class="undo">«${esc(BY[undoKnown].en)}» больше не покажу. <button id="undoK">Вернуть</button></div>` : '';
-  const canSay = Speech.available().recognize;
+  const canSay = true;                        // поле ответа работает в любом браузере
   if (!shown) {
     el.innerHTML = `${undo}<div class="card"><div class="kind"><span>${kind}</span><span>№ ${w.rank}</span></div>
       <div class="ru">${esc(w.ru)}</div>
-      <div class="hint">${canSay ? 'Вспомните английское слово. Нажмите «Сказать и проверить» и произнесите его — телефон проверит. Или просто откройте ответ.' : 'Вспомните английское слово и скажите его вслух.'}</div>
+      <div class="hint">${canSay ? 'Вспомните английское слово. Нажмите «Сказать и проверить» и скажите его через 🎤 на клавиатуре (или напечатайте). Или просто откройте ответ.' : 'Вспомните английское слово и скажите его вслух.'}</div>
       <div class="row front-btns" style="margin-top:auto">
         ${canSay ? '<button class="main" id="fsay">Сказать и проверить</button>' : ''}
         <button ${canSay ? '' : 'class="main"'} id="show">Показать ответ</button></div>
-      <div id="fOut" class="muted"></div>${knownBtn}</div>`;
+      <div id="fAns"></div><div id="fOut" class="muted"></div>${knownBtn}</div>`;
     $('show').onclick = reveal;
     if (canSay) $('fsay').onclick = () => frontSay(w);
     studyExtras(w);
@@ -155,8 +174,8 @@ function study() {
   const chk = cur.check;
   const recG = chk ? { ok: 2, close: 1, no: 0 }[chk.verdict] : -1;
   const chkHtml = !chk ? '' : chk.verdict === 'ok'
-    ? `<div class="check ok">Верно — телефон услышал «${esc(chk.best)}»</div>`
-    : `<div class="check ${chk.verdict}">${chk.verdict === 'close' ? 'Почти' : 'Не то'} — правильно: <b>${esc(w.en)}</b>${chk.best ? `. Телефон услышал «${esc(chk.best)}»` : ''}</div>`;
+    ? `<div class="check ok">Верно — Ваш ответ «${esc(chk.best)}»</div>`
+    : `<div class="check ${chk.verdict}">${chk.verdict === 'close' ? 'Почти' : 'Не то'} — правильно: <b>${esc(w.en)}</b>${chk.best ? `. Ваш ответ «${esc(chk.best)}»` : ''}</div>`;
   const t = now();
   el.innerHTML = `<div class="card"><div class="kind"><span>${kind}</span><span>№ ${w.rank}</span></div>
     ${chkHtml}
@@ -200,25 +219,16 @@ function blockedHint() {
   b.classList.add('pulse'); b.textContent = '▶ Послушать';
   b.addEventListener('click', () => { b.classList.remove('pulse'); b.textContent = 'Послушать'; }, { once: true });
 }
-// «Сказать и проверить» на лицевой стороне: распознать, затем открыть ответ с пометкой
-async function frontSay(w) {
-  const b = $('fsay'), out = $('fOut'), my = cur;
-  quietAudio();
-  b.disabled = true; $('show').disabled = true;
-  b.textContent = 'Слушаю — говорите'; b.classList.add('live');
-  out.textContent = 'Скажите английское слово сейчас.';
-  try {
-    const r = await listen(w.en, () => { out.textContent = 'Микрофон освобождается… Скажите слово ещё раз.'; });
+// «Сказать и проверить» на лицевой стороне: поле ответа, затем открыть ответ с пометкой
+function frontSay(w) {
+  const my = cur;
+  $('fsay').hidden = true;
+  answerBox($('fAns'), w, r => {
     if (cur !== my) return;                       // за это время ушли на другую карточку
-    cur.check = { verdict: r.verdict, best: r.best };
+    cur.check = r;
     shown = true; study();
-    play(w.id, false, blockedHint);              // после проверки слово звучит всегда
-  } catch (e) {
-    if (cur !== my || !b.isConnected) return;
-    out.textContent = explainErr(e);
-    b.disabled = false; $('show').disabled = false;
-    b.textContent = 'Сказать и проверить'; b.classList.remove('live');
-  }
+    play(w.id, false, blockedHint);              // после проверки слово звучит; на iPhone — по «Послушать»
+  });
 }
 function answer(g) {
   const w = cur.word, h = rollDay();
@@ -253,39 +263,25 @@ function done(soon) {
 // ---------- запись и распознавание (оболочка вокруг speech.js) ----------
 function speechBlock(el, w) {
   const a = Speech.available();
-  if (!a.record && !a.recognize) {
-    el.innerHTML = '<div class="muted">Проверка произношения в этом браузере недоступна. Откройте страницу в Safari или Chrome.</div>';
-    return;
-  }
+  a.recognize = true;                       // проверка — через поле ответа, есть везде
   // Две независимые кнопки, у каждой — своя подсказка. Нажимать можно любую, в любом порядке.
   el.innerHTML = `<div class="row">
-      ${a.recognize ? '<div class="sp-col"><button id="say">Сказать и проверить</button><div class="sp-hint">Скажите слово — телефон ответит, понял ли он Вас</div></div>' : ''}
+      ${a.recognize ? '<div class="sp-col"><button id="say">Сказать и проверить</button><div class="sp-hint">Скажите слово через 🎤 на клавиатуре — телефон ответит, понял ли он Вас</div></div>' : ''}
       ${a.record ? '<div class="sp-col"><button id="rec">Записать себя</button><div class="sp-hint">Запишите и послушайте себя, сравните с диктором</div></div>' : ''}
-    </div><div id="spOut" class="muted"></div>
+    </div><div id="spAns"></div><div id="spOut" class="muted"></div>
     <audio id="mine" controls hidden style="width:100%"></audio>`;
   const out = $('spOut'), say = $('say'), rec = $('rec'), mine = $('mine');
-  // Перед распознаванием на iPhone всё, что держит звук, должно быть отпущено: запись, её поток,
-  // плеер слова и плеер своей записи. Иначе Safari отвечает ошибкой audio-capture.
-  const quiet = () => quietAudio(mine);
-  const restoreMine = () => { if (mine?.dataset.url) { mine.src = mine.dataset.url; mine.hidden = false; } };
-  if (say) say.onclick = async () => {
+  if (say) say.onclick = () => {
     if (rec?.dataset.on) return;
-    quiet();
-    say.disabled = true; if (rec) rec.disabled = true;
-    say.textContent = 'Слушаю — говорите'; say.classList.add('live');
-    out.textContent = 'Скажите «' + w.en + '» сейчас.';
-    try {
-      const r = await listen(w.en, () => { out.textContent = 'Микрофон освобождается… Скажите «' + w.en + '» ещё раз.'; });
-      const v = { ok: ['v-ok', 'Понял'], close: ['v-close', 'Почти'], no: ['v-no', 'Не понял'] }[r.verdict];
-      out.innerHTML = `<span class="verdict ${v[0]}">${v[1]}</span> — услышал: «${esc(r.best)}»` +
-        (r.heard.length > 1 ? `<br><span class="muted">другие варианты: ${r.heard.slice(1).map(esc).join(', ')}</span>` : '');
-    } catch (e) {
-      out.textContent = explainErr(e);
-    }
-    if (!say.isConnected) return;
-    say.disabled = false; if (rec) rec.disabled = false;
-    say.textContent = 'Сказать и проверить'; say.classList.remove('live');
-    restoreMine();
+    say.disabled = true;
+    out.textContent = '';
+    answerBox($('spAns'), w, r => {
+      if (!say.isConnected) return;
+      const v = { ok: ['v-ok', 'Верно'], close: ['v-close', 'Почти'], no: ['v-no', 'Не то'] }[r.verdict];
+      out.innerHTML = `<span class="verdict ${v[0]}">${v[1]}</span> — Ваш ответ «${esc(r.best)}»` +
+        (r.verdict === 'ok' ? '' : ` · правильно: <b>${esc(w.en)}</b>`);
+      say.disabled = false;
+    });
   };
   if (rec) rec.onclick = async () => {
     if (rec.dataset.on) { rec._r?.stop(); return; }
@@ -438,8 +434,8 @@ async function settings() {
     <label><input type="checkbox" id="sAuto" ${s.autoplay ? 'checked' : ''} style="width:auto;min-height:0;margin-right:8px">Произносить слово при показе ответа</label>
     <div id="micBox"></div>
     <h2>Проверка произношения</h2>
-    <p class="muted">Запись голоса: ${a.record ? 'есть' : 'нет'} · распознавание речи: ${a.recognize ? 'есть' : 'нет'}${a.standalone ? ' · открыто значком «Домой»' : ''}.
-    Распознавание выполняет браузер (у Safari — серверы Apple), нужен интернет.</p>
+    <p class="muted">Запись голоса: ${a.record ? 'есть' : 'нет'} · проверка слова — диктовкой с клавиатуры (🎤) или печатью${a.standalone ? ' · открыто значком «Домой»' : ''}.
+    Диктовку включают: Настройки → Основные → Клавиатура → «Включить диктовку».</p>
     <h2>Сброс</h2>
     <p class="muted">Начать всё сначала на этом устройстве. Перед сбросом сохраняется копия в браузере.</p>
     <button id="reset">Сбросить прогресс</button>
@@ -487,7 +483,8 @@ addEventListener('keydown', e => {
 // Прогресс изменён в другой вкладке — подхватить, чтобы не затереть
 addEventListener('storage', e => { if (e.key === KEY) { st = load(); cur = null; shown = false; undoKnown = null; render(); } });
 // Вернулись к странице на другой день — обновить очередь
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !shown) { cur = null; render(); } });
+// Поле ответа открыто (идёт диктовка или печать) — карточку не перерисовывать
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !shown && !document.getElementById('ansIn')) { cur = null; render(); } });
 
 st = load();
 navigator.storage?.persist?.().catch(() => {});

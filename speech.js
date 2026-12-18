@@ -125,7 +125,19 @@ const Speech = (() => {
     });
   }
 
-  const norm = t => t.toLowerCase().replace(/[^a-z' ]/g, ' ').replace(/\s+/g, ' ').trim();
+  // Созвучия: короткие слова распознаватель часто пишет иначе («be» → «bee», «B»).
+  // Любой вариант, совпавший со словом или его созвучием, — «Верно». Только сравнение текста, без звука.
+  const SOUNDS_LIKE = {
+    be: ['bee', 'b'], i: ['eye', 'aye', 'ai'], a: ['uh', 'ah', 'eh', 'ay'], the: ['thee', 'duh', 'da', 'tha'],
+    to: ['two', 'too', '2'], two: ['to', 'too', '2'], too: ['to', 'two'], for: ['four', 'fore', '4'], four: ['for', '4'],
+    of: ['ov', 'uv'], in: ['inn'], it: ['itt'], one: ['won', '1'], eight: ['ate', '8'],
+    no: ['know'], know: ['no'], see: ['sea', 'c'], you: ['u', 'ewe'], why: ['y'], by: ['buy', 'bye'], buy: ['by', 'bye'],
+    so: ['sew'], new: ['knew'], would: ['wood'], there: ['their', "they're"], hour: ['our'], week: ['weak'], meet: ['meat'],
+    wait: ['weight'], right: ['write', 'rite'], write: ['right'], hear: ['here'], here: ['hear'], break: ['brake'],
+    whole: ['hole'], where: ['wear'], wear: ['where'], which: ['witch'], piece: ['peace'], red: ['read'], road: ['rode'],
+    sale: ['sail'], some: ['sum'], through: ['threw'], way: ['weigh'], not: ['knot'], or: ['oar'], die: ['dye']
+  };
+  const norm = t => t.toLowerCase().replace(/[^a-z0-9' ]/g, ' ').replace(/\s+/g, ' ').trim();
   function lev(a, b) {
     const d = Array.from({ length: b.length + 1 }, (_, i) => i);
     for (let i = 1; i <= a.length; i++) {
@@ -139,12 +151,14 @@ const Speech = (() => {
     return d[b.length];
   }
   function judge(expected, heard) {
-    const e = norm(expected);
+    const e = norm(expected), ok = new Set([e, ...(SOUNDS_LIKE[e] || [])]);
     let best = heard[0] || '', score = 0;
     for (const h of heard) {
-      const n = norm(h);
-      // Слово целиком внутри услышанного («the water» для «water») — тоже засчитываем
-      const s = n === e || n.split(' ').includes(e) ? 1 : 1 - lev(n, e) / Math.max(n.length, e.length, 1);
+      const n = norm(h), words = n.split(' ');
+      // Совпало целиком (или созвучие); или короткая фраза (до 2 слов) содержит слово: «the water» для «water».
+      // В длинной посторонней фразе («across the social») короткое «the» не засчитываем.
+      const s = ok.has(n) || (words.length <= 2 && words.some(x => ok.has(x))) ? 1
+        : 1 - lev(n, e) / Math.max(n.length, e.length, 1);
       if (s > score) { score = s; best = h; }
     }
     return { heard, best, verdict: score >= 0.999 ? 'ok' : score >= 0.6 ? 'close' : 'no' };
