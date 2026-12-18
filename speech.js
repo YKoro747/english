@@ -6,6 +6,20 @@ const Speech = (() => {
   const md = navigator.mediaDevices;
   const MIC_KEY = 'ngsl-trainer-mic';
   let micId = '';
+  // Всё, что держит микрофон: открытые потоки и идущая запись. release() отпускает всё сразу.
+  // На iPhone распознавание речи не может взять микрофон, пока его держит запись (ошибка audio-capture).
+  const streams = new Set();
+  let recorder = null, recog = null;
+  function release() {
+    if (recorder && recorder.state !== 'inactive') { try { recorder.stop(); } catch (e) {} }
+    recorder = null;
+    streams.forEach(s => s.getTracks().forEach(t => t.stop()));
+    streams.clear();
+  }
+  function stopAll() {
+    release();
+    if (recog) { try { recog.abort(); } catch (e) {} recog = null; }
+  }
   try { micId = localStorage.getItem(MIC_KEY) || ''; } catch (e) {}
 
   const available = () => ({
@@ -35,22 +49,32 @@ const Speech = (() => {
       if (micId && e.name === 'OverconstrainedError') { setMic(''); s = await md.getUserMedia({ audio: true }); }
       else throw e;
     }
+    streams.add(s);
+    const free = () => { s.getTracks().forEach(t => t.stop()); streams.delete(s); };
     const label = s.getAudioTracks()[0]?.label || '';
     const mt = ['audio/mp4', 'audio/webm'].find(t => MediaRecorder.isTypeSupported?.(t)) || '';
-    const r = new MediaRecorder(s, mt ? { mimeType: mt } : {});
+    let r;
+    try { r = new MediaRecorder(s, mt ? { mimeType: mt } : {}); } catch (e) { free(); throw e; }
+    recorder = r;
     const parts = [];
-    let timer;
-    const done = new Promise(res => {
+    let timer, guard;
+    const done = new Promise((res, rej) => {
       r.ondataavailable = e => e.data.size && parts.push(e.data);
       r.onstop = () => {
-        clearTimeout(timer);
-        s.getTracks().forEach(t => t.stop());
+        clearTimeout(timer); clearTimeout(guard); free();
+        if (recorder === r) recorder = null;
         res({ url: URL.createObjectURL(new Blob(parts, { type: r.mimeType })), label });
       };
+      r.onerror = e => { clearTimeout(timer); clearTimeout(guard); free(); if (recorder === r) recorder = null; rej(e.error || new Error('record-error')); };
     });
-    r.start();
-    timer = setTimeout(() => r.state !== 'inactive' && r.stop(), maxMs);
-    return { stop: () => r.state !== 'inactive' && r.stop(), done };
+    const stop = () => {
+      if (r.state !== 'inactive') r.stop();
+      // Подстраховка: если запись не сообщила об окончании, микрофон всё равно отпускаем
+      guard = setTimeout(free, 1500);
+    };
+    try { r.start(); } catch (e) { free(); recorder = null; throw e; }
+    timer = setTimeout(stop, maxMs);
+    return { stop, done };
   }
 
   // Распознавание: что услышал компьютер и насколько это близко к ожидаемому.
@@ -58,7 +82,9 @@ const Speech = (() => {
   function recognize(expected) {
     return new Promise((resolve, reject) => {
       if (!SR) return reject(new Error('no-recognition'));
-      const r = new SR();
+      release();                          // запись и её поток — отпустить до распознавания
+      if (recog) { try { recog.abort(); } catch (e) {} }
+      const r = recog = new SR();
       r.lang = 'en-US'; r.interimResults = false; r.maxAlternatives = 5; r.continuous = false;
       let got = null;
       r.onresult = e => {
@@ -67,7 +93,7 @@ const Speech = (() => {
         got = judge(expected, heard);
       };
       r.onerror = e => { if (!got) reject(new Error(e.error || 'error')); };
-      r.onend = () => got ? resolve(got) : reject(new Error('no-speech'));
+      r.onend = () => { if (recog === r) recog = null; got ? resolve(got) : reject(new Error('no-speech')); };
       try { r.start(); } catch (e) { reject(e); }
     });
   }
@@ -97,5 +123,18 @@ const Speech = (() => {
     return { heard, best, verdict: score >= 0.999 ? 'ok' : score >= 0.6 ? 'close' : 'no' };
   }
 
-  return { available, mics, setMic, getMic, record, recognize, judge };
+  // Понятное сообщение вместо кода ошибки браузера
+  function explain(code) {
+    return {
+      'audio-capture': 'Микрофон сейчас занят: телефон ещё не отпустил его после записи, или он занят звонком или другой вкладкой. Подождите пару секунд и нажмите ещё раз. Не помогло — обновите страницу.',
+      'not-allowed': 'Нет разрешения на микрофон или выключена диктовка: Настройки → Основные → Клавиатура → «Включить диктовку». Затем обновите страницу.',
+      'service-not-allowed': 'Распознавание речи выключено: Настройки → Основные → Клавиатура → «Включить диктовку».',
+      'network': 'Нет связи с распознаванием речи (у Safari оно работает через интернет). Проверьте интернет и нажмите ещё раз.',
+      'no-speech': 'Ничего не услышал. Нажмите и скажите слово громче, ближе к микрофону.',
+      'aborted': 'Распознавание прервано. Нажмите ещё раз.',
+      'language-not-supported': 'Распознавание английского недоступно на этом устройстве.'
+    }[code] || 'Не получилось (' + code + '). Нажмите ещё раз; не помогло — обновите страницу.';
+  }
+
+  return { available, mics, setMic, getMic, record, recognize, judge, release, stopAll, explain };
 })();

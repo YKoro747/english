@@ -44,7 +44,7 @@ function audioReady(id) {
   if (!w) return Promise.resolve(null);
   if (w.pk == null) return Promise.resolve(urls[id] = 'audio/w/' + encodeURIComponent(id) + '.mp4');
   if (urls[id]) return Promise.resolve(urls[id]);
-  packs[w.pk] ||= fetch('audio/pack-' + w.pk + '.bin').then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+  packs[w.pk] ||= fetch('audio/pack-' + w.pk + '.bin', { cache: 'no-cache' }).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
     .catch(e => { delete packs[w.pk]; throw e; });
   return packs[w.pk].then(buf => urls[id] = URL.createObjectURL(new Blob([buf.slice(w.off, w.off + w.len)], { type: 'audio/mp4' })));
 }
@@ -206,36 +206,61 @@ function speechBlock(el, w) {
       ${a.record ? '<div class="sp-col"><button id="rec">Записать себя</button><div class="sp-hint">Запишите и послушайте себя, сравните с диктором</div></div>' : ''}
     </div><div id="spOut" class="muted"></div>
     <audio id="mine" controls hidden style="width:100%"></audio>`;
-  const out = $('spOut');
-  if (a.recognize) $('say').onclick = async () => {
-    const b = $('say'); b.disabled = true; b.textContent = 'Слушаю — говорите'; b.classList.add('live');
+  const out = $('spOut'), say = $('say'), rec = $('rec'), mine = $('mine');
+  // Перед распознаванием на iPhone всё, что держит звук, должно быть отпущено: запись, её поток,
+  // плеер слова и плеер своей записи. Иначе Safari отвечает ошибкой audio-capture.
+  const quiet = () => {
+    Speech.release?.();
+    for (const m of [player, mine]) if (m) { m.pause(); m.removeAttribute('src'); m.load(); }
+    window.speechSynthesis?.cancel();
+  };
+  const restoreMine = () => { if (mine?.dataset.url) { mine.src = mine.dataset.url; mine.hidden = false; } };
+  if (say) say.onclick = async () => {
+    if (rec?.dataset.on) return;
+    quiet();
+    say.disabled = true; if (rec) rec.disabled = true;
+    say.textContent = 'Слушаю — говорите'; say.classList.add('live');
     out.textContent = 'Скажите «' + w.en + '» сейчас.';
     try {
-      const r = await Speech.recognize(w.en);
+      let r;
+      try { r = await Speech.recognize(w.en); }
+      catch (e) {
+        // Микрофон ещё не отпущен после записи — подождать и попробовать ещё раз, один раз
+        if (e.message !== 'audio-capture') throw e;
+        out.textContent = 'Микрофон освобождается… Скажите «' + w.en + '» ещё раз.';
+        await new Promise(ok => setTimeout(ok, 800));
+        r = await Speech.recognize(w.en);
+      }
       const v = { ok: ['v-ok', 'Понял'], close: ['v-close', 'Почти'], no: ['v-no', 'Не понял'] }[r.verdict];
       out.innerHTML = `<span class="verdict ${v[0]}">${v[1]}</span> — услышал: «${esc(r.best)}»` +
         (r.heard.length > 1 ? `<br><span class="muted">другие варианты: ${r.heard.slice(1).map(esc).join(', ')}</span>` : '');
     } catch (e) {
-      const m = { 'no-speech': 'Ничего не услышал. Нажмите и скажите громче.', 'not-allowed': 'Нет разрешения на микрофон или выключена диктовка (Настройки → Основные → Клавиатура → Диктовка).' }[e.message];
-      out.textContent = m || 'Не получилось: ' + e.message;
+      out.textContent = Speech.explain ? Speech.explain(e.message) : 'Не получилось: ' + e.message;
     }
-    b.disabled = false; b.textContent = 'Сказать и проверить'; b.classList.remove('live');
+    if (!say.isConnected) return;
+    say.disabled = false; if (rec) rec.disabled = false;
+    say.textContent = 'Сказать и проверить'; say.classList.remove('live');
+    restoreMine();
   };
-  if (a.record) $('rec').onclick = async () => {
-    const b = $('rec');
-    if (b.dataset.on) { b._r?.stop(); return; }
+  if (rec) rec.onclick = async () => {
+    if (rec.dataset.on) { rec._r?.stop(); return; }
+    if (rec.dataset.busy) return;
+    rec.dataset.busy = 1; if (say) say.disabled = true;
     try {
+      player.pause();
       const r = await Speech.record(5000);
-      b._r = r; b.dataset.on = 1; b.textContent = '● Говорите… Стоп'; b.classList.add('live');
+      rec._r = r; rec.dataset.on = 1; rec.textContent = '● Говорите… Стоп'; rec.classList.add('live');
       out.textContent = 'Говорите…' + (r.label ? ' (микрофон: ' + r.label + ')' : '');
       const res = await r.done;
-      delete b.dataset.on; b.textContent = 'Записать себя'; b.classList.remove('live');
-      const m = $('mine'); if (!m) return;
-      m.src = res.url; m.hidden = false; m.play().catch(() => {});
+      if (!mine?.isConnected) return;
+      mine.dataset.url = res.url; mine.src = res.url; mine.hidden = false; mine.play().catch(() => {});
       out.textContent = 'Сравните со звучанием: «Послушать», затем своя запись.';
     } catch (e) {
-      delete b.dataset.on; b.textContent = 'Записать себя'; b.classList.remove('live');
-      out.textContent = 'Запись не удалась: ' + (e.name === 'NotAllowedError' ? 'нет разрешения на микрофон.' : e.message);
+      out.textContent = 'Запись не удалась: ' + (e.name === 'NotAllowedError' ? 'нет разрешения на микрофон.' : (e.message || e.name));
+    } finally {
+      delete rec.dataset.on; delete rec.dataset.busy;
+      rec.textContent = 'Записать себя'; rec.classList.remove('live');
+      if (say) say.disabled = false;
     }
   };
 }
@@ -396,6 +421,7 @@ async function settings() {
 
 // ---------- переключение разделов ----------
 function render() {
+  Speech.stopAll?.();   // запись или распознавание с прошлой карточки не должны держать микрофон
   view = (location.hash || '#study').slice(1);
   if (!['study', 'progress', 'settings'].includes(view)) view = 'study';
   for (const v of ['study', 'progress', 'settings']) $(v).hidden = v !== view;
@@ -422,7 +448,7 @@ st = load();
 navigator.storage?.persist?.().catch(() => {});
 render();
 $('study').innerHTML = '<p class="muted">Загружаю слова…</p>';
-fetch('data/words.json').then(r => r.json()).then(list => {
+fetch('data/words.json', { cache: 'no-cache' }).then(r => r.json()).then(list => {
   WORDS = list; BY = Object.fromEntries(list.map(w => [w.id, w]));
   for (const id of Object.keys(st.cards)) if (!BY[id]) delete st.cards[id];
   render();
