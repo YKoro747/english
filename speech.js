@@ -19,6 +19,14 @@ const Speech = (() => {
   function stopAll() {
     release();
     if (recog) { try { recog.abort(); } catch (e) {} recog = null; }
+    audioMode('playback');
+  }
+
+  // Звуковой режим iPhone (Safari iOS 17+, navigator.audioSession). Пока открыт микрофон, iOS включает
+  // «разговорный» режим, и звук идёт в тихий верхний динамик. Поэтому: на время записи и распознавания —
+  // 'play-and-record', сразу после — 'playback' (громкий динамик). Без поддержки — ничего не делаем.
+  function audioMode(type) {
+    try { const a = navigator.audioSession; if (a && a.type !== type) a.type = type; } catch (e) {}
   }
   try { micId = localStorage.getItem(MIC_KEY) || ''; } catch (e) {}
 
@@ -43,14 +51,17 @@ const Speech = (() => {
   // это важно для наушников Bluetooth (иначе они остаются в «телефонном» режиме).
   async function record(maxMs = 6000) {
     let s;
+    audioMode('play-and-record');
     try {
       s = await md.getUserMedia({ audio: micId ? { deviceId: { exact: micId } } : true });
     } catch (e) {
-      if (micId && e.name === 'OverconstrainedError') { setMic(''); s = await md.getUserMedia({ audio: true }); }
-      else throw e;
+      if (micId && e.name === 'OverconstrainedError') {
+        setMic('');
+        try { s = await md.getUserMedia({ audio: true }); } catch (e2) { audioMode('playback'); throw e2; }
+      } else { audioMode('playback'); throw e; }
     }
     streams.add(s);
-    const free = () => { s.getTracks().forEach(t => t.stop()); streams.delete(s); };
+    const free = () => { s.getTracks().forEach(t => t.stop()); streams.delete(s); audioMode('playback'); };
     const label = s.getAudioTracks()[0]?.label || '';
     const mt = ['audio/mp4', 'audio/webm'].find(t => MediaRecorder.isTypeSupported?.(t)) || '';
     let r;
@@ -84,17 +95,33 @@ const Speech = (() => {
       if (!SR) return reject(new Error('no-recognition'));
       release();                          // запись и её поток — отпустить до распознавания
       if (recog) { try { recog.abort(); } catch (e) {} }
-      const r = recog = new SR();
+      audioMode('play-and-record');
+      const r = recog = new SR();             // новый распознаватель на каждое нажатие
       r.lang = 'en-US'; r.interimResults = false; r.maxAlternatives = 5; r.continuous = false;
       let got = null;
+      // Всё закончилось: отцепить обработчики и ссылку, чтобы Safari отпустил микрофон, вернуть громкий звук
+      const done = () => {
+        r.onresult = r.onerror = r.onend = null;
+        if (recog === r) recog = null;
+        audioMode('playback');
+      };
       r.onresult = e => {
-        const res = e.results[0], heard = [];
+        const res = e.results[0];
+        if (!res || res.isFinal === false) return;
+        const heard = [];
         for (let i = 0; i < res.length; i++) heard.push(res[i].transcript.trim());
         got = judge(expected, heard);
+        // Окончательный результат получен — сразу закончить слушать (stop, не abort):
+        // иначе iPhone может держать микрофон (красный значок) и тихий «разговорный» режим.
+        try { r.stop(); } catch (e) {}
       };
-      r.onerror = e => { if (!got) reject(new Error(e.error || 'error')); };
-      r.onend = () => { if (recog === r) recog = null; got ? resolve(got) : reject(new Error('no-speech')); };
-      try { r.start(); } catch (e) { reject(e); }
+      // Ошибка без результата — ответить сразу, как в рабочей версии (не ждать конца, он может не прийти)
+      r.onerror = e => { if (!got) { try { r.stop(); } catch (x) {} done(); reject(new Error(e.error || 'error')); } };
+      r.onend = () => {
+        done();
+        got ? resolve(got) : reject(new Error('no-speech'));
+      };
+      try { r.start(); } catch (e) { done(); reject(e); }
     });
   }
 
